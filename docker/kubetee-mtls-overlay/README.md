@@ -19,10 +19,15 @@ patches/
 │   ├── 0001-native-granian-mtls.patch
 │   ├── preimage.sha           # sha256 of each touched file BEFORE the patch
 │   └── postimage.sha          # sha256 of each touched file AFTER the patch
-└── by-sha-3117f580/           # nightly-cu134-20261122-3117f58 (SGLANG_SHA=3117f580...)
-    ├── 0001-native-granian-mtls.patch
-    ├── preimage.sha
-    └── postimage.sha
+├── by-sha-3117f580/           # nightly-cu134-20261122-3117f58 (SGLANG_SHA=3117f580...)
+│   ├── 0001-native-granian-mtls.patch
+│   ├── preimage.sha
+│   ├── postimage.sha
+│   ├── 0005-evidence-route.patch
+│   ├── 0005-preimage.sha      # http_server.py AFTER 0001, BEFORE 0005
+│   └── 0005-postimage.sha     # http_server.py + the two files 0005 adds
+└── by-sha-42783e2d/           # nightly-dev-cu13-20261214-42783e2d (SGLANG_SHA=42783e2d...)
+    └── (the same six files)
 ```
 
 The Dockerfile selects the key from `--build-arg SGLANG_SHA` (the upstream source
@@ -35,6 +40,7 @@ commit the base image was built from): `by-sha-<first-8-of-SGLANG_SHA>`.
 |---|---|---|---|
 | official release | `lmsysorg/sglang:v0.5.23@sha256:f7876bef…` | `297e54fd105e974cdf401e5b4d20253a22c16f90` | `by-sha-297e54fd` |
 | nightly (latest, 2026-11-22) | `lmsysorg/sglang:nightly-cu134-20261122-3117f58@sha256:ffb8652016b1b895cd2dee12f6bffcb7a5fa65af71378e1018c9f702faa05063` | `3117f5801752bfd8ea9aee8d3ba3dff8562378fd` | `by-sha-3117f580` |
+| nightly-dev (2026-12-14) | `lmsysorg/sglang:nightly-dev-cu13-20261214-42783e2d@sha256:984d5cb098216c522aba2462c3e4becf8f3e2cc8d96cce6ac4b85924fa4a5354` | `42783e2dfaafb7f53327d5e7b8edc7368d38147f` | `by-sha-42783e2d` |
 | nightly-dev (same tree, 2026-11-22) | `lmsysorg/sglang:nightly-dev-cu13-20261122-e96e9675@sha256:2207e32ab09acb8ee120abd9a6ef0dba17c1570d19117f306b08b9e3faf42cc6` | `e96e96757018ce842d570781ec8312f8c470493b` | `by-sha-3117f580` (same trees — see note) |
 
 `nightly-cu134` (the `-dev-` family `nightly-dev-cu13-*` builds at 00:50Z, the
@@ -45,6 +51,18 @@ are line-identical between `e96e96757018` and `3117f5801752`. The transport patc
 when their trees match; if you must pin the `-dev-` tag and its commit differs,
 copy the dir to `by-sha-e96e9675/` and re-record the tripwires (the tables are
 the authority — a wrong table fails the build, never ships).
+
+The `nightly-cu134-*` family has had no dated tag since 2026-12-03
+(`nightly-cu134-20261203-303484f`). Upstream commit `c969aeb25` (2026-12-10) made
+`docker/Dockerfile` the CUDA 13.4 image and removed `docker/Dockerfile.cu134` and
+its nightly workflow, so `nightly-dev-cu13-*` is the successor: same target
+(`framework_final`), same `nvidia/cuda:13.4.1-cudnn-devel-ubuntu24.04` base, built
+daily. Its image keeps the entrypoint, `/sgl-workspace/sglang` and
+`/opt/sglang/bin/python`, and reports its source commit in `SGLANG_BUILD_COMMIT`.
+Two layout differences from the 2026-11-22 base: `/opt/sglang` is a `uv` virtual
+environment on a `uv`-managed CPython under `/opt/python` (it was `python3 -m venv`
+on Ubuntu's Python), and the kernel packages are published wheels instead of
+source builds.
 
 ### Adding a base (e.g. next nightly)
 
@@ -58,6 +76,10 @@ the authority — a wrong table fails the build, never ships).
    line numbers.
 3. Record `patches/by-sha-<8>/preimage.sha` + `postimage.sha` (sha256 of each
    touched file before/after, paths as in-container `/sgl-workspace/sglang/...`).
+   Do the same for the evidence patch on top: `0005-preimage.sha`
+   (`http_server.py` after 0001) and `0005-postimage.sha` (`http_server.py`,
+   `kubetee_evidence.py` and its test after 0005). The Dockerfile reads all four
+   tables from the key directory; a missing table fails the build.
 4. Prove it: apply the generated patch to a **fresh** copy of the base tree and
    byte-compare against the reference (the CI runtime gate re-checks the
    postimages anyway).
@@ -101,3 +123,20 @@ before dispatch: `tests/validate_dockerfile_shell.py` (dash + heredoc-shape) and
   `uvicorn_options` `ssl_cert_reqs` anchors moved). Replay-proven byte-exact onto
   the nightly; cross-base proof that the transport semantics are unchanged (the
   v0.5.23 postimages still byte-match after applying the same semantics).
+- nightly-dev: `by-sha-42783e2d` — ported from `by-sha-3117f580`.
+  - 0001: 4 `http_server.py` hunks re-anchored for upstream drift (`import
+    weakref`; the `vlm_warmup` parameter of `_send_disaggregation_warmup_requests`
+    and of its call; the code after `_run_granian_server`). One adaptation:
+    `health_check.py` imports `ORJSONResponse` from
+    `sglang.srt.utils.json_response`, because this base serializes with
+    `meteorjson` and no longer declares `orjson` (the 404 body of the health-only
+    listener is unchanged). Apart from that import, the patch adds and removes
+    the same 289 lines as the 3117f580 one. The test launcher
+    `scripts/kimi-k31-granian-transport-test.py` uses `JSONResponse` for the same
+    reason, on every base.
+  - 0005: same content; only the `http_server.py` hunk offset moved. The two
+    added files are byte-identical to the 3117f580 ones.
+  - Not covered, as on the other bases it did not exist: upstream's new
+    `--checkpoint-prepare-on-startup` posts to its own `/checkpoint/prepare`
+    without a client certificate, so it cannot be combined with
+    `--ssl-client-verify` (the engine stops at startup; nothing is weakened).

@@ -12,7 +12,7 @@ import sys
 from unittest import mock
 
 from fastapi import FastAPI
-from fastapi.responses import ORJSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sglang.srt.arg_groups.fields.serving import Serving
 from sglang.srt.arg_groups.serving_hook import handle_ssl_validation
 from sglang.srt.entrypoints import http_server
@@ -20,7 +20,7 @@ from sglang.srt.managers.tokenizer_manager import ServerStatus
 
 
 async def fake_health_generate(_request):
-    return ORJSONResponse({"status": "unit health"})
+    return JSONResponse({"status": "unit health"})
 
 
 def main():
@@ -47,7 +47,7 @@ def main():
     app = FastAPI()
 
     async def generate():
-        return ORJSONResponse({"text": "canary"})
+        return JSONResponse({"text": "canary"})
 
     async def stream():
         async def events():
