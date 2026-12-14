@@ -79,8 +79,7 @@ LABEL org.opencontainers.image.title="sglang transport-mTLS overlay (sglang base
       org.opencontainers.image.revision="${SGLANG_SHA}" \
       ai.kubetee.overlay="mtls: native Granian mTLS + health-only :8000 + GET /kubetee/evidence relay; NO model-layer patches" \
       ai.kubetee.model-patches="none" \
-      ai.kubetee.evidence-route="GET /kubetee/evidence (role-scoped, mTLS-only)" \
-      ai.kubetee.log-scrub="patch 0006: no request or response text in the log on a rejected request; validation errors return loc/type/msg only"
+      ai.kubetee.evidence-route="GET /kubetee/evidence (role-scoped, mTLS-only)"
 
 WORKDIR /sgl-workspace
 
@@ -188,44 +187,6 @@ RUN set -eu; \
     cd "$ROOT/test/registered/unit/entrypoints"; \
     /opt/sglang/bin/python test_kubetee_evidence.py
 
-# 2e) Log scrub — patch 0006. Logs leave the guest (stdout is collected by the
-#     platform), so a log line must never carry request or response text. The
-#     base logs part of a request it rejects: the grammar backends log the whole
-#     schema / regex / EBNF / structural tag and the compiler's message
-#     (`Hit invalid json_schema: key_string=...`), the scheduler logs the abort
-#     message (`Failed to compile json grammar: ...`), the request paths log
-#     `{e}` and full tracebacks, the tool-call parsers log pieces of the
-#     model's answer, and a validation error returns the input values and the
-#     route function's `File "...", line N` to the client.
-#     After it: the fact, the grammar kind and the error class in the log;
-#     `loc`, `type` and `msg` in the validation error body. The client-facing
-#     messages are otherwise unchanged. It is a base-keyed patch like 0005
-#     (its http_server preimage is 0005's postimage). Tripwires on all 17
-#     touched files + the marker test battery: a marker fed through each
-#     rejection path must appear in no log record (caplog at DEBUG) while the
-#     response still names the wrong field.
-RUN set -eu; \
-    ROOT=/sgl-workspace/sglang; \
-    SHORT=$(printf '%.8s' "$SGLANG_SHA"); \
-    KEY="/tmp/patches/by-sha-$SHORT"; \
-    f=$(ls "$KEY"/0006-*.patch); \
-    [ -f "$f" ] || { echo "FATAL: 0006 log-scrub patch missing in $KEY"; exit 1; }; \
-    echo "--- log-scrub preimage drift tripwire (post-evidence tree)"; \
-    sha256sum -c "$KEY/0006-preimage.sha"; \
-    echo "--- applying log-scrub patch: $f"; \
-    if command -v git >/dev/null 2>&1; then \
-      ( cd "$ROOT" && git apply --verbose "$f" ); \
-    else \
-      ( cd "$ROOT" && patch -p1 -F 0 < "$f" ); \
-    fi; \
-    echo "--- log-scrub postimage drift tripwire"; \
-    sha256sum -c "$KEY/0006-postimage.sha"; \
-    echo "--- smoke check: the patched files still compile"; \
-    /opt/sglang/bin/python -m py_compile $(cut -d' ' -f3 "$KEY/0006-postimage.sha"); \
-    echo "--- log-scrub gate: marker through every rejection path"; \
-    cd "$ROOT"; \
-    /opt/sglang/bin/python -m pytest /tmp/mtls-tests/test_log_scrub.py -v
-
 # 3) Runtime import + behaviour check (paranoia that pays: the transport layer
 #    must not merely compile but load and DERIVE its verify mode correctly).
 RUN /opt/sglang/bin/python - <<'PY'
@@ -244,23 +205,6 @@ from sglang.srt.entrypoints.kubetee_evidence import router as _ke_router
 
 assert _ke_router is not None, "evidence router failed to register (fastapi import)"
 print("   kubetee/evidence router: ", type(_ke_router).__name__)
-
-# Log scrub (0006): the record factory is installed by import in this process,
-# and the unhandled-error middleware is on the main app.
-import logging as _logging
-
-from sglang.srt.entrypoints.http_server import app as _app
-from sglang.srt.utils import kubetee_log_scrub as _scrub
-
-assert _scrub._installed, "log-scrub record factory is not installed"
-_rec = _logging.getLogRecordFactory()(
-    "sglang.srt.function_call.x", _logging.WARNING, "x.py", 1, "value %s", ("SECRET",), None
-)
-assert "SECRET" not in _rec.getMessage(), "tool-call parser text is not withheld"
-assert any(
-    m.cls is _scrub.ScrubUnhandledErrorsMiddleware for m in _app.user_middleware
-), "ScrubUnhandledErrorsMiddleware is not on the app"
-print("   log scrub: record factory installed + unhandled-error middleware mounted")
 
 print("transport overlay import OK:", getattr(sglang, "__version__", "n/a"))
 print("   UvicornHealthServer:     ", UvicornHealthServer.__module__)
@@ -305,4 +249,4 @@ PY
 COPY overlay/scripts/kimi-k31-granian-transport-test.py /opt/kubetee/bin/kimi-k31-granian-transport-test.py
 
 ENV SGLANG_OVERLAY_BRANCH="kubetee-overlay" \
-    SGLANG_TRANSPORT_LAYER="granian-mtls+health-only+kubetee-evidence+log-scrub"
+    SGLANG_TRANSPORT_LAYER="granian-mtls+health-only+kubetee-evidence"
