@@ -302,6 +302,77 @@ def test_invalid_stop_regex_is_logged_by_class(scheduler_context, caplog):
     assert_clean(caplog, "invalid stop_regex", "aborting the request")
 
 
+def _grammar_over(xgrammar_backend, schema: dict):
+    from sglang.srt.constrained.xgrammar_backend import XGrammarGrammar
+
+    grammar = xgrammar_backend._init_value_dispatch(("json", json.dumps(schema)), False)
+    assert isinstance(grammar, XGrammarGrammar)
+    return grammar
+
+
+@pytest.mark.parametrize("path", ["prefill", "decode"])
+def test_token_the_grammar_rejects_is_logged_by_class(
+    xgrammar_backend, scheduler_context, caplog, path
+):
+    """The grammar's own error quotes the whole schema and every token so far."""
+    from sglang.srt.managers.scheduler_components.batch_result_processor import (
+        SchedulerBatchResultProcessor,
+    )
+
+    schema = {"type": "object", "properties": {MARK: {"type": "string"}}}
+    req = _real_req(rid="req-7")
+    req.grammar = _grammar_over(xgrammar_backend, schema)
+    bad_token = 2 + ord("x") - 32  # the answer must open with "{"
+    with pytest.raises(ValueError, match=MARK):  # the error does carry the schema
+        req.grammar.copy().accept_token(bad_token)
+
+    processor = MagicMock()
+    if path == "prefill":
+        SchedulerBatchResultProcessor._apply_prefill_grammar(
+            processor, req=req, next_token_id=bad_token
+        )
+    else:
+        SchedulerBatchResultProcessor._accept_grammar_tokens(
+            processor, req, [bad_token]
+        )
+
+    assert MARK in req.to_finish.to_json()["message"]  # the client still gets it
+    assert_clean(caplog, "Grammar accept_token failed for req req-7: ValueError")
+
+
+def test_grammar_repr_has_no_schema_and_no_tokens(xgrammar_backend):
+    schema = {"type": "object", "properties": {MARK: {"type": "string"}}}
+    grammar = _grammar_over(xgrammar_backend, schema)
+    grammar.accept_token(2 + ord("{") - 32)
+
+    text = f"{grammar!r} {grammar}"
+
+    assert MARK not in text
+    assert "accepted_tokens=<1>" in text
+    assert "chars>" in text
+
+
+def test_batch_tokenizer_failure_is_logged_by_class(caplog):
+    from sglang.srt.managers.async_dynamic_batch_tokenizer import (
+        AsyncDynamicbatchTokenizer,
+    )
+
+    def tokenizer(prompts, **kwargs):
+        raise ValueError(f"cannot encode {prompts!r}")
+
+    async def run():
+        batcher = AsyncDynamicbatchTokenizer(tokenizer)
+        loop = asyncio.get_running_loop()
+        futures = [loop.create_future(), loop.create_future()]
+        await batcher._process_dynamic_batch([MARK, MARK], [{}, {}], futures)
+        return [future.exception() for future in futures]
+
+    errors = asyncio.run(run())
+
+    assert all(isinstance(error, ValueError) for error in errors)
+    assert_clean(caplog, "Error in dynamic batch processing: ValueError")
+
+
 # --------------------------------------------------------------------------
 # 3. HTTP layer: validation errors, native route errors, unhandled errors
 # --------------------------------------------------------------------------
@@ -372,7 +443,8 @@ def test_validation_error_names_the_field_and_echoes_nothing(
     payload = response.json()
     message = (payload.get("error") or payload)["message"]
     assert field in message, message
-    assert "type=" in message  # the error type is kept
+    for kept in ("'type':", "'loc':", "'msg':"):
+        assert kept in message, message
     assert MARK not in text, f"the input was echoed back:\n{text}"
     for internal in ("Traceback", 'File "', "http_server.py", ".py", "'input'"):
         assert internal not in text, f"{internal!r} in the error body:\n{text}"
@@ -448,6 +520,51 @@ def test_unhandled_error_is_a_plain_500_and_a_scrubbed_log(http, caplog):
         caplog, "Unhandled error while serving a request", "RuntimeError"
     )
     assert "http_server.py" in text  # the frames are kept for the operator
+
+
+def _run_middleware(scope_type, app):
+    from sglang.srt.utils.kubetee_log_scrub import ScrubUnhandledErrorsMiddleware
+
+    sent = []
+
+    async def receive():
+        return {"type": f"{scope_type}.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+
+    middleware = ScrubUnhandledErrorsMiddleware(app, logger=logging.getLogger("t"))
+    asyncio.run(middleware({"type": scope_type}, receive, send))
+    return sent
+
+
+def test_error_after_the_response_started_reaches_the_server_scrubbed(caplog):
+    from sglang.srt.utils.kubetee_log_scrub import ScrubbedError
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"x", "more_body": True})
+        raise RuntimeError(f"stream died on {MARK}")
+
+    with pytest.raises(ScrubbedError) as raised:
+        _run_middleware("http", app)
+
+    error = raised.value
+    assert str(error) == "RuntimeError (details withheld)"
+    assert error.__cause__ is None and error.__context__ is None
+    shown = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+    assert MARK not in shown
+    assert_clean(caplog, "response already started", "RuntimeError (message withheld)")
+
+
+def test_websocket_error_before_accept_is_closed_and_scrubbed(caplog):
+    async def app(scope, receive, send):
+        raise AttributeError(f"no realtime handler for {MARK}")
+
+    sent = _run_middleware("websocket", app)
+
+    assert sent == [{"type": "websocket.close", "code": 1011}]
+    assert_clean(caplog, "response not started", "AttributeError (message withheld)")
 
 
 # --------------------------------------------------------------------------
@@ -551,6 +668,47 @@ def test_traceback_keeps_frames_and_loses_messages(caplog):
     assert "test_traceback_keeps_frames_and_loses_messages" in text
 
 
+def test_asyncio_message_loses_the_task_and_exception_repr(caplog):
+    import sglang.srt.utils.kubetee_log_scrub  # noqa: F401
+
+    try:
+        raise ValueError(f"bad input {MARK}")
+    except ValueError as exc:
+        logging.getLogger("asyncio").error(
+            "Task exception was never retrieved\n"
+            f"future: <Task finished name='Task-7' exception={exc!r}>",
+            exc_info=exc,
+        )
+        logging.getLogger("asyncio").error(
+            f"Exception in callback handle('{MARK}')", exc_info=exc
+        )
+
+    text = assert_clean(
+        caplog, "Task exception was never retrieved", "Exception in callback handle"
+    )
+    assert "ValueError (message withheld)" in text
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "sglang.srt.speculative.spec_utils",
+        "sglang.srt.session.session_controller",
+        "sglang.srt.model_executor.model_runner",
+        "sglang.srt.utils.common",
+    ],
+)
+def test_other_request_path_loggers_lose_their_traceback_messages(caplog, name):
+    import sglang.srt.utils.kubetee_log_scrub  # noqa: F401
+
+    try:
+        raise ValueError(f"bad input {MARK}")
+    except ValueError:
+        logging.getLogger(name).exception("step failed")
+
+    assert_clean(caplog, "step failed", "ValueError (message withheld)")
+
+
 def test_startup_loggers_keep_their_tracebacks(caplog):
     import sglang.srt.utils.kubetee_log_scrub  # noqa: F401
 
@@ -624,8 +782,10 @@ def test_scrub_helpers():
         {"loc": ["body", "model"], "type": "missing", "msg": "Field required"},
     ]
     assert validation_message(errors) == (
-        "2 validation errors: body.messages.0.role: Input should be 'user' "
-        "(type=literal_error); body.model: Field required (type=missing)"
+        "2 validation errors:\n"
+        "  {'type': 'literal_error', 'loc': ('body', 'messages', 0, 'role'), "
+        "'msg': \"Input should be 'user'\"}\n"
+        "  {'type': 'missing', 'loc': ('body', 'model'), 'msg': 'Field required'}"
     )
     assert validation_message([]) == "Invalid request"
     assert exc_name(KeyError(MARK)) == "KeyError"

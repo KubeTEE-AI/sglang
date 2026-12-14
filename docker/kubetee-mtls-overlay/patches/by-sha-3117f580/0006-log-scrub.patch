@@ -191,7 +191,7 @@ index 14ed9f4..3e96850 100644
          return self._compile_regex(regex)
  
 diff --git a/python/sglang/srt/constrained/xgrammar_backend.py b/python/sglang/srt/constrained/xgrammar_backend.py
-index 8460055..05f6d50 100644
+index 8460055..fa94f48 100644
 --- a/python/sglang/srt/constrained/xgrammar_backend.py
 +++ b/python/sglang/srt/constrained/xgrammar_backend.py
 @@ -44,6 +44,7 @@ from sglang.srt.constrained.json_schema_validation import (
@@ -202,7 +202,22 @@ index 8460055..05f6d50 100644
  
  _is_hip = is_hip()
  
-@@ -400,7 +401,11 @@ class XGrammarGrammarBackend(BaseGrammarBackend):
+@@ -189,7 +190,13 @@ class XGrammarGrammar(BaseGrammarObject):
+         return size if isinstance(size, int) else None
+ 
+     def __repr__(self):
+-        return f"XGrammarGrammar({self.key_string=}, {self.accepted_tokens=}, {self.current_token=})"
++        # KubeTEE: the key string is the client's schema and the tokens are the
++        # model's answer; a repr ends up in log lines and error messages.
++        chars = len(self.key_string) if self.key_string is not None else 0
++        return (
++            f"XGrammarGrammar(key_string=<{chars} chars>, "
++            f"accepted_tokens=<{len(self.accepted_tokens)}>)"
++        )
+ 
+ 
+ class TokenizerNotSupportedError(Exception):
+@@ -400,7 +407,11 @@ class XGrammarGrammarBackend(BaseGrammarBackend):
              json.decoder.JSONDecodeError,
              UnicodeDecodeError,
          ) as e:
@@ -215,7 +230,7 @@ index 8460055..05f6d50 100644
              return InvalidGrammarObject(str(e))
          return self._from_context(ctx, key_string, GrammarStats(dispatch_type="json"))
  
-@@ -408,7 +413,11 @@ class XGrammarGrammarBackend(BaseGrammarBackend):
+@@ -408,7 +419,11 @@ class XGrammarGrammarBackend(BaseGrammarBackend):
          try:
              ctx = self.grammar_compiler.compile_grammar(key_string)
          except RuntimeError as e:
@@ -228,7 +243,7 @@ index 8460055..05f6d50 100644
              return InvalidGrammarObject(str(e))
          return self._from_context(ctx, key_string, GrammarStats(dispatch_type="ebnf"))
  
-@@ -416,7 +425,11 @@ class XGrammarGrammarBackend(BaseGrammarBackend):
+@@ -416,7 +431,11 @@ class XGrammarGrammarBackend(BaseGrammarBackend):
          try:
              ctx = self.grammar_compiler.compile_regex(key_string)
          except RuntimeError as e:
@@ -241,7 +256,7 @@ index 8460055..05f6d50 100644
              return InvalidGrammarObject(str(e))
          return self._from_context(ctx, key_string, GrammarStats(dispatch_type="regex"))
  
-@@ -447,7 +460,11 @@ class XGrammarGrammarBackend(BaseGrammarBackend):
+@@ -447,7 +466,11 @@ class XGrammarGrammarBackend(BaseGrammarBackend):
                      key_string = json.dumps(structural_tag)
                  ctx = self.grammar_compiler.compile_structural_tag(key_string)
          except (RuntimeError, json.decoder.JSONDecodeError) as e:
@@ -637,6 +652,37 @@ index 6890b06..21a7930 100644
          return content, calls
  
      def _make_response_output_items_with_harmony(
+diff --git a/python/sglang/srt/managers/async_dynamic_batch_tokenizer.py b/python/sglang/srt/managers/async_dynamic_batch_tokenizer.py
+index 2a115c0..6ff8a18 100644
+--- a/python/sglang/srt/managers/async_dynamic_batch_tokenizer.py
++++ b/python/sglang/srt/managers/async_dynamic_batch_tokenizer.py
+@@ -11,6 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
+ from functools import partial
+ from typing import Any, Dict, List, Optional
+ 
++from sglang.srt.utils.kubetee_log_scrub import exc_name
++
+ logger = logging.getLogger(__name__)
+ 
+ 
+@@ -109,7 +111,7 @@ class AsyncDynamicbatchTokenizer:
+                 await self._process_dynamic_batch(prompts, kwargs_list, result_futures)
+ 
+             except Exception as e:
+-                logger.error(f"Error in dynamic batch loop: {e}")
++                logger.error("Error in dynamic batch loop: %s", exc_name(e))
+                 # Continue the loop to handle other requests
+ 
+     async def _process_dynamic_batch(
+@@ -157,7 +159,7 @@ class AsyncDynamicbatchTokenizer:
+                     if not fut.done():
+                         fut.set_result(res)
+         except Exception as e:
+-            logger.error(f"Error in dynamic batch processing: {e}")
++            logger.error("Error in dynamic batch processing: %s", exc_name(e))
+             for fut in result_futures:
+                 if not fut.done():
+                     fut.set_exception(e)
 diff --git a/python/sglang/srt/managers/schedule_batch.py b/python/sglang/srt/managers/schedule_batch.py
 index a515ef7..828b6a0 100644
 --- a/python/sglang/srt/managers/schedule_batch.py
@@ -683,6 +729,43 @@ index a515ef7..828b6a0 100644
          # Session requests share historical multimodal inputs with their prior
          # request. The session owns and releases those features when it closes.
          self.release_mm_inputs_on_abort()
+diff --git a/python/sglang/srt/managers/scheduler_components/batch_result_processor.py b/python/sglang/srt/managers/scheduler_components/batch_result_processor.py
+index c43567f..0ab3e14 100644
+--- a/python/sglang/srt/managers/scheduler_components/batch_result_processor.py
++++ b/python/sglang/srt/managers/scheduler_components/batch_result_processor.py
+@@ -49,6 +49,7 @@ from sglang.srt.sampling.sampling_params import (
+ from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
+ from sglang.srt.state_capturer.indexer_topk import get_global_indexer_capturer
+ from sglang.srt.state_capturer.routed_experts import get_global_experts_capturer
++from sglang.srt.utils.kubetee_log_scrub import exc_name
+ 
+ if TYPE_CHECKING:
+     from sglang.srt.beam_search.coordinator import BeamCoordinator
+@@ -915,8 +916,11 @@ class SchedulerBatchResultProcessor:
+                 # Grammar accept_token can raise ValueError if the token is not in the
+                 # grammar. This can happen if the grammar is not set correctly or the
+                 # token is invalid.
++                # KubeTEE: the error text quotes the grammar and the tokens.
+                 logger.error(
+-                    f"Grammar accept_token failed for req {req.rid} with token {next_token_id}: {e}"
++                    "Grammar accept_token failed for req %s: %s",
++                    req.rid,
++                    exc_name(e),
+                 )
+                 req.request_finish(
+                     FINISH_ABORT(
+@@ -1063,9 +1067,9 @@ class SchedulerBatchResultProcessor:
+         except ValueError as e:
+             # accept_token raises ValueError if the token is not in the grammar
+             # (misconfigured grammar or invalid token); abort the request.
++            # KubeTEE: the error text quotes the grammar and the tokens.
+             logger.error(
+-                f"Grammar accept_token failed for req {req.rid} with token "
+-                f"{tokens}: {e}"
++                "Grammar accept_token failed for req %s: %s", req.rid, exc_name(e)
+             )
+             req.request_finish(
+                 FINISH_ABORT(
 diff --git a/python/sglang/srt/multimodal/multimodal_processor_mixin.py b/python/sglang/srt/multimodal/multimodal_processor_mixin.py
 index 23a2ac9..92ba758 100644
 --- a/python/sglang/srt/multimodal/multimodal_processor_mixin.py
@@ -718,12 +801,28 @@ index 23a2ac9..92ba758 100644
                  )
                  raise RuntimeError(
                      f"An exception occurred while loading {modality.name} data at index {idx}: {e}"
+diff --git a/python/sglang/srt/speculative/spec_utils.py b/python/sglang/srt/speculative/spec_utils.py
+index de1936c..3d9c932 100644
+--- a/python/sglang/srt/speculative/spec_utils.py
++++ b/python/sglang/srt/speculative/spec_utils.py
+@@ -865,9 +865,10 @@ def generate_token_bitmask(
+             )
+             tree_traverse_time = time.perf_counter() - s
+             if tree_traverse_time > TREE_TRAVERSE_TIME_THRESHOLD:
++                # KubeTEE: the grammar's repr is the schema itself; not logged.
+                 logger.warning(
+                     f"Bit mask generation took {tree_traverse_time} seconds with "
+-                    f"grammar: {req.grammar}"
++                    f"a {type(req.grammar).__name__}"
+                 )
+ 
+     return allocate_token_bitmask, grammar
 diff --git a/python/sglang/srt/utils/kubetee_log_scrub.py b/python/sglang/srt/utils/kubetee_log_scrub.py
 new file mode 100644
-index 0000000..4af66a8
+index 0000000..910aa69
 --- /dev/null
 +++ b/python/sglang/srt/utils/kubetee_log_scrub.py
-@@ -0,0 +1,281 @@
+@@ -0,0 +1,328 @@
 +# SPDX-License-Identifier: Apache-2.0
 +"""KubeTEE log scrub: keep request and response text out of the log.
 +
@@ -755,6 +854,7 @@ index 0000000..4af66a8
 +    "public_validation_errors",
 +    "scrubbed_traceback",
 +    "validation_message",
++    "ScrubbedError",
 +    "ScrubUnhandledErrorsMiddleware",
 +]
 +
@@ -772,10 +872,16 @@ index 0000000..4af66a8
 +    "sglang.srt.constrained",
 +    "sglang.srt.entrypoints",
 +    "sglang.srt.function_call",
++    "sglang.srt.layers",
 +    "sglang.srt.managers",
++    "sglang.srt.model_executor",
 +    "sglang.srt.multimodal",
++    "sglang.srt.observability",
 +    "sglang.srt.parser",
 +    "sglang.srt.sampling",
++    "sglang.srt.session",
++    "sglang.srt.speculative",
++    "sglang.srt.utils",
 +    "asyncio",
 +    "fastapi",
 +    "granian",
@@ -787,6 +893,9 @@ index 0000000..4af66a8
 +_MAX_CHAIN = 8
 +_MAX_FRAMES = 40
 +_WITHHELD = "[log text withheld]"
++# asyncio writes repr(task), repr(exception) and the callback's arguments into
++# the message itself; only the words before the first of these are kept.
++_ASYNCIO_CUT = ("\n", "<", "(", "[", "{", "'", '"')
 +
 +
 +def exc_name(exc: Optional[BaseException]) -> str:
@@ -871,23 +980,23 @@ index 0000000..4af66a8
 +
 +
 +def validation_message(errors: Optional[Iterable[Any]]) -> str:
-+    """One line naming each wrong field: ``loc: msg (type=...)``.
++    """The validation errors as FastAPI renders them, without the input.
 +
-+    Built from the error list only, never from ``str(exc)``: FastAPI's
-+    rendering adds the input values and the ``File "...", line N`` of the
-+    route function.
++    Same shape as ``str(RequestValidationError)``: a count line, then one
++    ``{'type': ..., 'loc': (...), 'msg': ...}`` per line, so a client that
++    reads the field out of the message still can. Built from the error list
++    only: FastAPI's own rendering also carries ``input`` (the offending
++    value), ``ctx``, ``url`` and the ``File "...", line N`` of the route.
 +    """
 +    public = public_validation_errors(errors)
 +    if not public:
 +        return "Invalid request"
-+    parts = []
-+    for err in public:
-+        loc = ".".join(str(p) for p in err["loc"])
-+        text = err["msg"] or "invalid"
-+        suffix = f" (type={err['type']})" if err["type"] else ""
-+        parts.append(f"{loc}: {text}{suffix}" if loc else f"{text}{suffix}")
 +    noun = "validation error" if len(public) == 1 else "validation errors"
-+    return f"{len(public)} {noun}: " + "; ".join(parts)
++    lines = [f"{len(public)} {noun}:"]
++    for err in public:
++        shown = {"type": err["type"], "loc": tuple(err["loc"]), "msg": err["msg"]}
++        lines.append(f"  {shown}")
++    return "\n".join(lines)
 +
 +
 +def _exception_of(record: logging.LogRecord) -> Optional[BaseException]:
@@ -915,6 +1024,11 @@ index 0000000..4af66a8
 +        return
 +    if record.exc_info and name.startswith(TRACEBACK_SCRUB_LOGGER_PREFIXES):
 +        exc = _exception_of(record)
++        if name == "asyncio":
++            text = record.getMessage()
++            cut = min((text.find(c) for c in _ASYNCIO_CUT if c in text), default=-1)
++            record.msg = (text if cut < 0 else text[:cut]).strip()[:120]
++            record.args = None
 +        record.exc_text = scrubbed_traceback(exc)
 +        record.exc_info = None
 +
@@ -951,12 +1065,35 @@ index 0000000..4af66a8
 +    _installed = True
 +
 +
++class ScrubbedError(RuntimeError):
++    """Stands in for an error raised after the response had started.
++
++    It carries the class name of the original error and nothing else: no
++    message, no cause, no context, no frames of the application.
++    """
++
++
++_RESPONSE_STARTED = (
++    "http.response.start",
++    "websocket.accept",
++    "websocket.close",
++    "websocket.http.response.start",
++)
++
++
 +class ScrubUnhandledErrorsMiddleware:
-+    """Answer an unhandled error with a plain 500 and log it scrubbed.
++    """Log an unhandled error scrubbed, and keep it from the server's log.
 +
 +    Without it the exception is re-raised to the HTTP server, which logs the
-+    traceback with the exception message (the server formats it itself, out
-+    of reach of the record factory). Pure ASGI; streaming is untouched.
++    traceback with the exception message (one of the servers formats it
++    itself, out of reach of the record factory). Pure ASGI; streaming is
++    untouched.
++
++    * Response not started: a plain JSON 500 (HTTP) or a 1011 close
++      (WebSocket).
++    * Response already started: a ``ScrubbedError`` is raised in its place,
++      so the server aborts the response as it did before and has nothing of
++      the original error to log.
 +    """
 +
 +    def __init__(self, app, logger: Optional[logging.Logger] = None):
@@ -964,7 +1101,8 @@ index 0000000..4af66a8
 +        self.logger = logger or logging.getLogger(__name__)
 +
 +    async def __call__(self, scope, receive, send):
-+        if scope.get("type") != "http":
++        kind = scope.get("type")
++        if kind not in ("http", "websocket"):
 +            await self.app(scope, receive, send)
 +            return
 +
@@ -972,36 +1110,44 @@ index 0000000..4af66a8
 +
 +        async def send_wrapper(message):
 +            nonlocal started
-+            if message.get("type") == "http.response.start":
++            if message.get("type") in _RESPONSE_STARTED:
 +                started = True
 +            await send(message)
 +
++        failed: Optional[str] = None
 +        try:
 +            await self.app(scope, receive, send_wrapper)
 +        except Exception as exc:
++            failed = exc_name(exc)
 +            self.logger.error(
 +                "Unhandled error while serving a request (response %s): %s\n%s",
 +                "already started" if started else "not started",
-+                exc_name(exc),
++                failed,
 +                scrubbed_traceback(exc),
 +            )
-+            if started:
-+                return
-+            body = (
-+                b'{"object":"error","message":"Internal server error",'
-+                b'"type":"InternalServerError","param":null,"code":500}'
-+            )
-+            await send(
-+                {
-+                    "type": "http.response.start",
-+                    "status": 500,
-+                    "headers": [
-+                        (b"content-type", b"application/json"),
-+                        (b"content-length", str(len(body)).encode()),
-+                    ],
-+                }
-+            )
-+            await send({"type": "http.response.body", "body": body})
++        if failed is None:
++            return
++        if started:
++            # Raised outside the except block: no __context__ to follow.
++            raise ScrubbedError(f"{failed} (details withheld)")
++        if kind == "websocket":
++            await send({"type": "websocket.close", "code": 1011})
++            return
++        body = (
++            b'{"object":"error","message":"Internal server error",'
++            b'"type":"InternalServerError","param":null,"code":500}'
++        )
++        await send(
++            {
++                "type": "http.response.start",
++                "status": 500,
++                "headers": [
++                    (b"content-type", b"application/json"),
++                    (b"content-length", str(len(body)).encode()),
++                ],
++            }
++        )
++        await send({"type": "http.response.body", "body": body})
 +
 +
 +install()

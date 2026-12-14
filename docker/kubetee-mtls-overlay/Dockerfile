@@ -200,7 +200,7 @@ RUN set -eu; \
 #     After it: the fact, the grammar kind and the error class in the log;
 #     `loc`, `type` and `msg` in the validation error body. The client-facing
 #     messages are otherwise unchanged. It is a base-keyed patch like 0005
-#     (its http_server preimage is 0005's postimage). Tripwires on all 14
+#     (its http_server preimage is 0005's postimage). Tripwires on all 17
 #     touched files + the marker test battery: a marker fed through each
 #     rejection path must appear in no log record (caplog at DEBUG) while the
 #     response still names the wrong field.
