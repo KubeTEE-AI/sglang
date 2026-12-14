@@ -22,11 +22,7 @@ patches/
 └── by-sha-3117f580/           # nightly-cu134-20261122-3117f58 (SGLANG_SHA=3117f580...)
     ├── 0001-native-granian-mtls.patch
     ├── preimage.sha
-    ├── postimage.sha
-    ├── 0005-evidence-route.patch   # tripwires inline in the Dockerfile (step 2d)
-    ├── 0006-log-scrub.patch        # see "Log scrub (0006)" below
-    ├── 0006-preimage.sha
-    └── 0006-postimage.sha
+    └── postimage.sha
 ```
 
 The Dockerfile selects the key from `--build-arg SGLANG_SHA` (the upstream source
@@ -85,63 +81,6 @@ See the Dockerfile header (a–d) and `nim/SGLANG-MTLS-DEPLOYMENT.md`. In short:
 serves inference), and `http_server` Granian mTLS wiring (`_inbound_cert_reqs` /
 `_inbound_client_verify` derive mTLS from `ssl_ca_certs`, Path coercion for
 Granian's `.resolve()`).
-
-## Log scrub (0006)
-
-Logs leave the guest: stdout is collected by the platform, so nothing a client
-sent may be written there. The base logs part of a request when it rejects it
-(the whole grammar or schema, the offending value, a traceback whose last line
-quotes the value). `0006-log-scrub.patch` removes that. Like `0005`, it exists
-for the nightly base only (`by-sha-3117f580`), and a base without it fails the
-build: there is no silent build without the scrub.
-
-What it changes:
-
-| Path | Before | After |
-|---|---|---|
-| Constrained output (`json_schema`, `regex`, `ebnf`, `structural_tag`; xgrammar, llguidance, outlines) | `Hit invalid json_schema: key_string='<schema>', e=RuntimeError('… "<value>"')` | `Hit invalid json_schema: error=RuntimeError, chars=62` |
-| A sampled token the grammar rejects (scheduler) | `Grammar accept_token failed for req … with token N: Tokens not accepted: N`, `Accepted tokens: […]`, `Key string: <schema>` | `Grammar accept_token failed for req …: ValueError` |
-| Request abort (`Req.set_finish_with_abort`) | the client's error message, which quotes the input | `Failed to compile json grammar (BadRequestError, status 400), rid='…'`; a caller passes a request-free `log_msg`, otherwise `Request aborted` |
-| Request validation (400) | `str(RequestValidationError)`: each error with its `input`, plus the route's `File "…", line N` | the same shape with `type`, `loc` and `msg` only: `1 validation error:` then `{'type': 'int_parsing', 'loc': ('body', 'max_tokens'), 'msg': '…'}` |
-| Unexpected error in a route | `Error in request: <message>` and a full traceback | `Error in request: RuntimeError`, frames kept, every message replaced by `(message withheld)` |
-| Unhandled error (would reach the server's own traceback log) | full traceback | one scrubbed record; a JSON 500 `Internal server error` (or a 1011 close on a WebSocket) when the response had not started, a `ScrubbedError` raised in its place when it had |
-| Tool-call and output parsers | the model output or tool name | `[log text withheld] WARNING <file>:<line> in <function>` |
-
-How:
-
-- `python/sglang/srt/utils/kubetee_log_scrub.py` (new, stdlib only). Importing
-  it installs a log record factory, so it holds in every process and survives
-  `logging.basicConfig(force=True)` and `dictConfig`. For the request-path
-  logger families it replaces a record's traceback with file, line, function
-  and exception class; for the tool-call and output parsers, whose messages are
-  made of model output, it withholds the text; an `asyncio` record keeps only
-  the words before the task or exception repr. `log_utils.py` imports it.
-- Call sites that named the input now log the fact, the kind, the exception
-  class and a length. `repr()` of an xgrammar grammar object no longer prints
-  the schema and the accepted tokens.
-- `ScrubUnhandledErrorsMiddleware` is the outermost ASGI middleware.
-- The envelopes of `/v1/messages`, `/v1/responses` and `/v1/systemone` are
-  unchanged; only the message text of a validation error is rebuilt.
-
-Not covered, by design: the error text returned to the client (it still names
-the field, and for a grammar failure still carries the grammar library's own
-message); `rid` and session ids, which a client may set; debug-level lines
-(do not run with `--log-level debug`); `--log-requests` and the crash dump,
-which are opt-in and stay off; the gRPC bridge; the lines a scheduler,
-tokenizer or detokenizer process writes when it dies (`traceback.format_exc()`
-passed as text); `sglang.srt.model_loader` errors, which carry no request data
-and keep their messages.
-
-Gates: step 2e checks `0006-preimage.sha`, applies the patch with zero fuzz,
-checks `0006-postimage.sha` and runs `tests/test_log_scrub.py` in the image.
-Each case sends a marker through one path and asserts it is in no log record
-and that the response still names the wrong field. Step 3 asserts the factory
-and the middleware are installed in the final image.
-
-To regenerate after an edit: commit the edit on top of a tree that is the base
-commit plus `0001` and `0005`, take `git diff` of that one commit as the patch,
-re-record both `.sha` files, then replay the patch on a fresh tree with
-`git apply` and with `patch -p1 -F 0` and compare the hashes.
 
 ## Build mechanics (transplanted from the proven r4 build — do not "improve")
 
