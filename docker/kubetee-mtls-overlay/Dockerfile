@@ -67,7 +67,9 @@
 #               SOURCE COMMIT, so both tags are one base. Pass SGLANG_SHA=e96e96757018ce84...
 #               and add patches/by-sha-e96e9675/ = a copy of by-sha-3117f580/ if you need
 #               the -dev- tag; identical trees, identical hashes.)
-#   * a NEW base = a patches/by-sha-<8>/ dir (patch + preimage.sha + postimage.sha)
+#   * nightly-dev  BASE_IMAGE=lmsysorg/sglang:nightly-dev-cu13-20261214-42783e2d@sha256:984d5cb0...  SGLANG_SHA=42783e2d...
+#   * a NEW base = a patches/by-sha-<8>/ dir (0001 + 0005 patches, preimage.sha,
+#     postimage.sha, 0005-preimage.sha, 0005-postimage.sha)
 #     + these two args. Fail-closed: an unknown SGLANG_SHA aborts the build.
 ARG BASE_IMAGE=lmsysorg/sglang:nightly-cu134-20261122-3117f58@sha256:ffb8652016b1b895cd2dee12f6bffcb7a5fa65af71378e1018c9f702faa05063
 ARG SGLANG_SHA=3117f5801752bfd8ea9aee8d3ba3dff8562378fd
@@ -171,7 +173,7 @@ RUN set -eu; \
     f=$(ls "$KEY"/0005-*.patch); \
     [ -f "$f" ] || { echo "FATAL: 0005 evidence-route patch missing in $KEY"; exit 1; }; \
     echo "--- evidence preimage drift tripwire (post-transport http_server)"; \
-    echo "03168d39c4a9ef58bca48a561b138f2a953ffb3388fb4e756db337b9a9d582e1  $HS" | sha256sum -c -; \
+    sha256sum -c "$KEY/0005-preimage.sha"; \
     echo "--- applying evidence-route patch: $f"; \
     if command -v git >/dev/null 2>&1; then \
       ( cd "$ROOT" && git apply --verbose "$f" ); \
@@ -179,9 +181,7 @@ RUN set -eu; \
       ( cd "$ROOT" && patch -p1 -F 0 < "$f" ); \
     fi; \
     echo "--- evidence postimage drift tripwire (+ route + mount)"; \
-    echo "7968f7fa851c2776b13392f8076d8740548ef0886faa6a4ceb708ea7595c3cc2  $HS" | sha256sum -c -; \
-    echo "8fa9b2d85c5ca741f64ac59d20e4bac3de6fe9d7fa3806783ebad3fe5ffc29c7  $KE" | sha256sum -c -; \
-    echo "d987740e450823e4d6cef05b0e1dc98a8928b683aabc5a6b86f14f549dc6ac73  $KT" | sha256sum -c -; \
+    sha256sum -c "$KEY/0005-postimage.sha"; \
     echo "--- evidence conformance: the mounted route compiles + the KATs pass"; \
     /opt/sglang/bin/python -m py_compile "$HS" "$KE"; \
     cd "$ROOT/test/registered/unit/entrypoints"; \
